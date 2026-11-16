@@ -361,6 +361,19 @@ export default function RegistrationsPage() {
     return (isRegistrar || isAdmin || isSupervisor) && !!regStatus && editableStatuses.includes(regStatus);
   };
 
+  // Helper to determine if a registration is expired (either by explicit status or passed expiry date)
+  const isCraftExpired = useCallback((reg: Registration): boolean => {
+    if (reg.status === "Draft") return false;
+    if (reg.status === "Expired") return true;
+    if (reg.expiryDate) {
+      const expDate = reg.expiryDate instanceof Date ? reg.expiryDate : new Date(reg.expiryDate as any);
+      if (isValid(expDate) && expDate < new Date()) {
+        return true;
+      }
+    }
+    return false;
+  }, []);
+
   // Determine if a registration needs an inspection, is passed, or is in progress
   const getInspectionIndicator = useCallback((reg: Registration): {
     needsAttention: boolean;
@@ -456,15 +469,15 @@ export default function RegistrationsPage() {
       };
     }
 
-    // If Expired registration with no current inspection
-    if (reg.status === "Expired") {
+    // If registration is expired with no passed inspection or safety cert
+    if (isCraftExpired(reg)) {
       return {
         needsAttention: true,
-        label: "Overdue",
-        icon: <ShieldAlert className="h-3.5 w-3.5 text-red-600 dark:text-red-400" />,
-        variant: "destructive",
-        className: "bg-red-600 text-white font-medium",
-        tooltip: "Registration expired - requires full inspection renewal",
+        label: "Needs Inspection",
+        icon: <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />,
+        variant: "outline",
+        className: "border-amber-500 bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 font-semibold shadow-xs",
+        tooltip: "Registration expired - safety inspection required for renewal",
       };
     }
 
@@ -477,14 +490,20 @@ export default function RegistrationsPage() {
       className: "border-amber-500 bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 font-semibold shadow-xs",
       tooltip: "Craft does not have a recorded inspection or safety certificate",
     };
-  }, [inspectionMap]);
+  }, [inspectionMap, isCraftExpired]);
 
   // Determine row highlight class based on status + inspection
   const getRowClassName = (reg: Registration): string => {
-    if (reg.status === "Expired") {
+    const expired = isCraftExpired(reg);
+    const insp = getInspectionIndicator(reg);
+
+    if (expired && insp.needsAttention) {
+      // Both expired and requires inspection: prominent red border and highlight
       return "bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100/70 dark:hover:bg-red-950/50 border-l-4 border-l-red-500 transition-colors";
     }
-    const insp = getInspectionIndicator(reg);
+    if (expired) {
+      return "bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100/70 dark:hover:bg-red-950/50 border-l-4 border-l-red-500 transition-colors";
+    }
     if (insp.needsAttention) {
       return "bg-amber-50/60 dark:bg-amber-950/20 hover:bg-amber-100/60 dark:hover:bg-amber-950/40 border-l-4 border-l-amber-500 transition-colors";
     }
@@ -556,13 +575,14 @@ export default function RegistrationsPage() {
     futureDate.setHours(23, 59, 59, 999);
 
     registrations.forEach(reg => {
-      if (reg.status === 'Approved') approved++;
+      const expired = isCraftExpired(reg);
+      if (reg.status === 'Approved' && !expired) approved++;
       if (reg.status === 'PendingReview' || reg.status === 'Submitted' || reg.status === 'RequiresInfo') pending++;
-      if (reg.status === 'Suspended' || reg.status === 'Revoked' || reg.status === 'Expired') suspendedOrRevoked++;
+      if (reg.status === 'Suspended' || reg.status === 'Revoked' || expired) suspendedOrRevoked++;
       
       if (reg.status === 'Approved' && reg.expiryDate) {
          const expDate = reg.expiryDate instanceof Date ? reg.expiryDate : new Date(reg.expiryDate as any);
-         if (isValid(expDate) && expDate <= futureDate) {
+         if (isValid(expDate) && expDate <= futureDate && !expired) {
             expiringSoon++;
          }
       }
@@ -574,7 +594,7 @@ export default function RegistrationsPage() {
     });
 
     return { approved, pending, expiringSoon, suspendedOrRevoked, needsInspection };
-  }, [registrations, getInspectionIndicator]);
+  }, [registrations, getInspectionIndicator, isCraftExpired]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -805,13 +825,20 @@ export default function RegistrationsPage() {
         <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
             <CardTitle>Registration Overview</CardTitle>
-            <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1">
+            <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-1">
               <span>Manage and track all craft registrations.</span>
               <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground font-normal">
-                <span className="w-2 h-2 rounded-full bg-red-500 inline-block" /> Expired
+                <span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block shrink-0" /> Expired Registration
               </span>
               <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground font-normal">
-                <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" /> Needs Inspection
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block shrink-0" /> Needs Inspection
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground font-normal">
+                <span className="inline-flex items-center gap-0.5 shrink-0">
+                  <span className="w-2 h-2 rounded-full bg-red-500 inline-block" />
+                  <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
+                </span>
+                Both Expired & Needs Inspection
               </span>
             </CardDescription>
           </div>
@@ -855,7 +882,7 @@ export default function RegistrationsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Rego No.</TableHead>
+                  <TableHead className="min-w-[170px]">Rego No.</TableHead>
                   <TableHead>Craft Make/Model</TableHead>
                   <TableHead>Primary Owner</TableHead>
                   <TableHead>Status</TableHead>
@@ -867,6 +894,7 @@ export default function RegistrationsPage() {
               <TableBody>
                 {paginatedRegistrations.length > 0 ? paginatedRegistrations.map((reg) => {
                   const insp = getInspectionIndicator(reg);
+                  const isExpired = isCraftExpired(reg);
                   return (
                   <TableRow
                     key={reg.registrationId}
@@ -874,19 +902,43 @@ export default function RegistrationsPage() {
                   >
                     <TableCell className="font-medium">
                       <div className="flex items-center gap-2">
-                        {insp.needsAttention && (
-                          <TooltipProvider>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <span className="inline-block w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                <p>Inspection needed</p>
-                              </TooltipContent>
-                            </Tooltip>
-                          </TooltipProvider>
+                        {(isExpired || insp.needsAttention) && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isExpired && (
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span
+                                      className="inline-block w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-red-500/20 cursor-help"
+                                      aria-label="Registration Expired"
+                                    />
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    <p className="font-semibold text-red-600 dark:text-red-400">Registration Expired</p>
+                                    <p className="text-xs">Renewal required</p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            )}
+                            {insp.needsAttention && (
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span
+                                      className="inline-block w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-amber-500/20 cursor-help"
+                                      aria-label="Inspection Required"
+                                    />
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    <p className="font-semibold text-amber-600 dark:text-amber-400">Inspection Required</p>
+                                    <p className="text-xs">{insp.tooltip || "Safety inspection needed"}</p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            )}
+                          </div>
                         )}
-                        <span>{reg.scaRegoNo || reg.interimRegoNo || reg.registrationId}</span>
+                        <span className="truncate">{reg.scaRegoNo || reg.interimRegoNo || reg.registrationId}</span>
                       </div>
                     </TableCell>
                     <TableCell>{reg.craftMake} {reg.craftModel}</TableCell>
@@ -917,9 +969,18 @@ export default function RegistrationsPage() {
                       </TooltipProvider>
                     </TableCell>
                     <TableCell>
-                      {(reg.status === "Approved" || reg.status === "Suspended") && reg.expiryDate
-                        ? formatFirebaseTimestamp(reg.expiryDate, "PP")
-                        : "N/A"}
+                      {reg.expiryDate ? (
+                        <span className={cn(isExpired && "text-red-600 dark:text-red-400 font-medium")}>
+                          {formatFirebaseTimestamp(reg.expiryDate, "PP")}
+                          {isExpired && (
+                            <span className="block text-[11px] font-normal text-red-500">
+                              (Expired)
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        "N/A"
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       <DropdownMenu>
