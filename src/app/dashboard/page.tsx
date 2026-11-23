@@ -7,11 +7,11 @@ import Link from "next/link";
 import { 
   Users, Ship, ClipboardList, ArrowRight, Info, Loader2, AlertTriangle, 
   CheckCircle, FileEdit, Ban, PauseCircle, AlertOctagon, UserCheck, Siren, CalendarClock, Contact,
-  PlayCircle, ClipboardCheck
+  PlayCircle, ClipboardCheck, ShieldAlert
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import React, { useState, useEffect, useCallback } from "react";
-import { collection, query, where, getCountFromServer, doc, Timestamp } from "firebase/firestore";
+import { collection, query, where, getCountFromServer, getDocs, doc, Timestamp, DocumentReference } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useToast } from "@/hooks/use-toast";
 import { InspectionActivityChart } from "./components/InspectionActivityChart";
@@ -23,10 +23,13 @@ export default function DashboardPage() {
   // Existing counts
   const [pendingRegistrationsCount, setPendingRegistrationsCount] = useState<number | null>(null);
   const [generalPendingInspectionsCount, setGeneralPendingInspectionsCount] = useState<number | null>(null);
+  const [craftNeedingInspectionCount, setCraftNeedingInspectionCount] = useState<number | null>(null);
   const [userInspectionsCount, setUserInspectionsCount] = useState<number | null>(null);
 
   // New counts
   const [approvedRegistrationsCount, setApprovedRegistrationsCount] = useState<number | null>(null);
+  const [activeApprovedRegistrationsCount, setActiveApprovedRegistrationsCount] = useState<number | null>(null);
+  const [expiredRegistrationsCount, setExpiredRegistrationsCount] = useState<number | null>(null);
   const [draftRegistrationsCount, setDraftRegistrationsCount] = useState<number | null>(null);
   const [suspendedRegistrationsCount, setSuspendedRegistrationsCount] = useState<number | null>(null);
   const [revokedRegistrationsCount, setRevokedRegistrationsCount] = useState<number | null>(null);
@@ -57,9 +60,32 @@ export default function DashboardPage() {
         const pendingRegsSnapshot = await getCountFromServer(pendingRegsQuery);
         setPendingRegistrationsCount(pendingRegsSnapshot.data().count);
 
-        const approvedRegsQuery = query(regsRef, where("status", "==", "Approved"));
-        const approvedRegsSnapshot = await getCountFromServer(approvedRegsQuery);
-        setApprovedRegistrationsCount(approvedRegsSnapshot.data().count);
+        // Fetch Approved and Expired registrations to count Active Approved vs Expired
+        const approvedSnapshot = await getDocs(query(regsRef, where("status", "==", "Approved")));
+        const expiredSnapshot = await getDocs(query(regsRef, where("status", "==", "Expired")));
+
+        const now = new Date();
+        let activeApprovedCount = 0;
+        let totalExpiredCount = expiredSnapshot.docs.length;
+
+        approvedSnapshot.docs.forEach((docSnap) => {
+          const data = docSnap.data();
+          let expiry: Date | null = null;
+          if (data.expiryDate?.toDate) {
+            expiry = data.expiryDate.toDate();
+          } else if (data.expiryDate) {
+            expiry = new Date(data.expiryDate);
+          }
+          if (expiry && !isNaN(expiry.getTime()) && expiry < now) {
+            totalExpiredCount++;
+          } else {
+            activeApprovedCount++;
+          }
+        });
+
+        setActiveApprovedRegistrationsCount(activeApprovedCount);
+        setExpiredRegistrationsCount(totalExpiredCount);
+        setApprovedRegistrationsCount(activeApprovedCount);
         
         // Separate count for Draft
         const draftRegsQuery = query(regsRef, where("status", "==", "Draft"));
@@ -90,14 +116,50 @@ export default function DashboardPage() {
         const expiringRegsSnapshot = await getCountFromServer(expiringRegsQuery);
         setExpiringRegistrationsCount(expiringRegsSnapshot.data().count);
 
+        // Count craft needing safety inspection (craft without a passed or active inspection)
+        let inspectedCraftCount = 0;
+        try {
+          const inspsSnapshot = await getDocs(inspsRef);
+          const activeOrPassedCraftIds = new Set<string>();
+          inspsSnapshot.docs.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (data.status === "Cancelled") return;
+            let regId: string | undefined;
+            if (data.registrationRef instanceof DocumentReference) {
+              regId = data.registrationRef.id;
+            } else if (typeof data.registrationRef === "string") {
+              regId = data.registrationRef.startsWith("registrations/")
+                ? data.registrationRef.replace("registrations/", "")
+                : data.registrationRef;
+            } else if (data.registrationRef?.id && typeof data.registrationRef.id === "string") {
+              regId = data.registrationRef.id;
+            }
+            if (!regId && data.registrationData?.id) {
+              regId = data.registrationData.id;
+            }
+            if (regId && (data.status === "Passed" || data.status === "Scheduled" || data.status === "InProgress" || data.status === "PendingReview")) {
+              activeOrPassedCraftIds.add(regId);
+            }
+          });
+          inspectedCraftCount = activeOrPassedCraftIds.size;
+        } catch (e) {
+          console.warn("Could not query inspections for craft needing inspection count:", e);
+        }
+
+        const totalCraftToInspect = (approvedSnapshot.docs.length + expiredSnapshot.docs.length) + (pendingRegsSnapshot.data().count || 0);
+        setCraftNeedingInspectionCount(Math.max(0, totalCraftToInspect - inspectedCraftCount));
+
       } else {
         setPendingRegistrationsCount(0);
         setApprovedRegistrationsCount(0);
+        setActiveApprovedRegistrationsCount(0);
+        setExpiredRegistrationsCount(0);
         setDraftRegistrationsCount(0);
         setSuspendedRegistrationsCount(0);
         setRevokedRegistrationsCount(0);
         setPendingInfringementsCount(0);
         setExpiringRegistrationsCount(0);
+        setCraftNeedingInspectionCount(0);
       }
 
       // Fetch general pending inspections for Admin/Supervisor/Registrar
@@ -135,11 +197,14 @@ export default function DashboardPage() {
       // Set counts to null or 0 on error
       setPendingRegistrationsCount(null);
       setApprovedRegistrationsCount(null);
+      setActiveApprovedRegistrationsCount(null);
+      setExpiredRegistrationsCount(null);
       setDraftRegistrationsCount(null);
       setSuspendedRegistrationsCount(null);
       setRevokedRegistrationsCount(null);
       setPendingInfringementsCount(null);
       setGeneralPendingInspectionsCount(null);
+      setCraftNeedingInspectionCount(null);
       setUserInspectionsCount(null);
       setExpiringRegistrationsCount(null);
     } finally {
@@ -265,21 +330,39 @@ export default function DashboardPage() {
 
       {/* Hero Stats Section */}
       {(isAdmin || isRegistrar || isSupervisor) && (
-        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-4 mb-4">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 mb-4">
           <Card className="relative overflow-hidden bg-gradient-to-br from-green-500/20 to-green-500/5 hover:shadow-lg transition-all duration-300 border-green-500/20 group">
             <div className="absolute -top-4 -right-4 p-4 opacity-10 group-hover:opacity-20 transition-opacity transform group-hover:scale-110 duration-300 pointer-events-none">
               <CheckCircle className="w-32 h-32 text-green-500" />
             </div>
             <CardHeader className="pb-2 relative z-10">
-              <CardTitle className="text-sm font-bold text-green-700 dark:text-green-400 uppercase tracking-wider">Registered Craft</CardTitle>
+              <CardTitle className="text-sm font-bold text-green-700 dark:text-green-400 uppercase tracking-wider">Active Registered</CardTitle>
             </CardHeader>
             <CardContent className="relative z-10">
               <div className="text-6xl font-black text-green-600 dark:text-green-500 mb-2 tracking-tighter">
-                {renderStat(approvedRegistrationsCount)}
+                {renderStat(activeApprovedRegistrationsCount)}
               </div>
-              <p className="text-xs font-medium text-green-600/70 dark:text-green-400/70 mb-4 h-8">Total craft with 'Approved' status</p>
+              <p className="text-xs font-medium text-green-600/70 dark:text-green-400/70 mb-4 h-8">Approved & valid for current cycle</p>
               <Button asChild size="sm" className="w-full bg-green-600 hover:bg-green-700 text-white border-none shadow-md">
-                <Link href="/registrations?status=Approved">View Approved <ArrowRight className="ml-2 h-4 w-4" /></Link>
+                <Link href="/registrations?status=Approved">View Active ({renderStat(activeApprovedRegistrationsCount)}) <ArrowRight className="ml-2 h-4 w-4" /></Link>
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card className="relative overflow-hidden bg-gradient-to-br from-rose-500/20 to-rose-500/5 hover:shadow-lg transition-all duration-300 border-rose-500/20 group">
+            <div className="absolute -top-4 -right-4 p-4 opacity-10 group-hover:opacity-20 transition-opacity transform group-hover:scale-110 duration-300 pointer-events-none">
+              <AlertOctagon className="w-32 h-32 text-rose-500" />
+            </div>
+            <CardHeader className="pb-2 relative z-10">
+              <CardTitle className="text-sm font-bold text-rose-700 dark:text-rose-400 uppercase tracking-wider">Expired / Renewal Due</CardTitle>
+            </CardHeader>
+            <CardContent className="relative z-10">
+              <div className="text-6xl font-black text-rose-600 dark:text-rose-500 mb-2 tracking-tighter">
+                {renderStat(expiredRegistrationsCount)}
+              </div>
+              <p className="text-xs font-medium text-rose-600/70 dark:text-rose-400/70 mb-4 h-8">Requires re-registration & payment</p>
+              <Button asChild size="sm" className="w-full bg-rose-600 hover:bg-rose-700 text-white border-none shadow-md">
+                <Link href="/registrations?status=Expired">View Expired ({renderStat(expiredRegistrationsCount)}) <ArrowRight className="ml-2 h-4 w-4" /></Link>
               </Button>
             </CardContent>
           </Card>
@@ -322,18 +405,20 @@ export default function DashboardPage() {
 
           <Card className="relative overflow-hidden bg-gradient-to-br from-purple-500/20 to-purple-500/5 hover:shadow-lg transition-all duration-300 border-purple-500/20 group">
             <div className="absolute -top-4 -right-4 p-4 opacity-10 group-hover:opacity-20 transition-opacity transform group-hover:scale-110 duration-300 pointer-events-none">
-              <ClipboardList className="w-32 h-32 text-purple-500" />
+              <ShieldAlert className="w-32 h-32 text-purple-500" />
             </div>
             <CardHeader className="pb-2 relative z-10">
-              <CardTitle className="text-sm font-bold text-purple-700 dark:text-purple-400 uppercase tracking-wider">Pending Inspections</CardTitle>
+              <CardTitle className="text-sm font-bold text-purple-700 dark:text-purple-400 uppercase tracking-wider">Needs Inspection</CardTitle>
             </CardHeader>
             <CardContent className="relative z-10">
               <div className="text-6xl font-black text-purple-600 dark:text-purple-500 mb-2 tracking-tighter">
-                {renderStat(generalPendingInspectionsCount)}
+                {renderStat(craftNeedingInspectionCount)}
               </div>
-              <p className="text-xs font-medium text-purple-600/70 dark:text-purple-400/70 mb-4 h-8">Inspections needing action</p>
-               <Button asChild size="sm" className="w-full bg-purple-600 hover:bg-purple-700 text-white border-none shadow-md">
-                <Link href="/inspections?status=Scheduled,InProgress,PendingReview">View Inspections <ArrowRight className="ml-2 h-4 w-4" /></Link>
+              <p className="text-xs font-medium text-purple-600/70 dark:text-purple-400/70 mb-4 h-8">
+                Craft requiring safety inspection ({renderStat(generalPendingInspectionsCount)} active tickets)
+              </p>
+              <Button asChild size="sm" className="w-full bg-purple-600 hover:bg-purple-700 text-white border-none shadow-md">
+                <Link href="/inspections?tab=queue">Open Inspection Queue ({renderStat(craftNeedingInspectionCount)}) <ArrowRight className="ml-2 h-4 w-4" /></Link>
               </Button>
             </CardContent>
           </Card>
@@ -347,6 +432,19 @@ export default function DashboardPage() {
       <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
         {(isAdmin || isRegistrar || isSupervisor) && (
           <>
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-sm font-medium">Active Inspection Tickets</CardTitle>
+              <ClipboardList className="h-5 w-5 text-purple-500" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold">{renderStat(generalPendingInspectionsCount)}</div>
+              <p className="text-xs text-muted-foreground">Inspections scheduled or in progress</p>
+              <Button asChild size="sm" className="mt-4">
+                <Link href="/inspections?status=Scheduled,InProgress,PendingReview">View Tickets <ArrowRight className="ml-2 h-4 w-4" /></Link>
+              </Button>
+            </CardContent>
+          </Card>
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium">Draft Registrations</CardTitle>

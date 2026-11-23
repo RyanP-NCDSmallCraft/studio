@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isUserActiveAndAuthenticated() {
+      return isAuthenticated() && getUserData().isActive == true;
+    }
+
+    function getUserRole() {
+      return getUserData().role;
+    }
+
+    function isAdmin() {
+      return isUserActiveAndAuthenticated() && getUserRole() == 'Admin';
+    }
+
+    function isRegistrarOrAdmin() {
+      return isUserActiveAndAuthenticated() && (getUserRole() == 'Registrar' || getUserRole() == 'Admin' || getUserRole() == 'Supervisor');
+    }
+
+    // Users Collection
+    match /users/{userId} {
+      allow read: if isUserActiveAndAuthenticated();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Registrations Collection
+    match /registrations/{registrationId} {
+      allow read: if isUserActiveAndAuthenticated();
+      allow create, update: if isRegistrarOrAdmin();
+      // Allow delete for Admins and Registrars (needed for draft purging)
+      allow delete: if isRegistrarOrAdmin();
+    }
+
+    // Inspections Collection
+    match /inspections/{inspectionId} {
+      allow read: if isUserActiveAndAuthenticated();
+      allow create, update: if isUserActiveAndAuthenticated();
+      allow delete: if isAdmin();
+    }
+
+    // Operator Licenses Collection
+    match /operatorLicenses/{licenseId} {
+      allow read: if isUserActiveAndAuthenticated();
+      allow create, update: if isRegistrarOrAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Default deny for anything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

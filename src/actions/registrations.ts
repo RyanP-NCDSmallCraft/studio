@@ -279,6 +279,16 @@ export async function importRegistrations_serverAction(
 
   for (let i = 0; i < records.length; i++) {
     const record = records[i];
+    
+    // Skip empty / blank placeholder rows that have no craft, rego, or owner data
+    const hasRego = (record.scaRegoNo && String(record.scaRegoNo).trim() !== '');
+    const hasCraft = (record.craftMake && String(record.craftMake).trim() !== '') || (record.craftModel && String(record.craftModel).trim() !== '');
+    const hasOwner = (record.owner1_surname && String(record.owner1_surname).trim() !== '') || (record.owner1_companyName && String(record.owner1_companyName).trim() !== '');
+    if (!hasRego && !hasCraft && !hasOwner) {
+      console.log(`importRegistrations_serverAction: Skipping empty row ${i + 2}`);
+      continue;
+    }
+
     try {
       const owners: Owner[] = [];
       

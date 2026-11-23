@@ -6,7 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge }
 from "@/components/ui/badge";
 import Link from "next/link";
-import { PlusCircle, Ship, Eye, Edit, Filter, Search, Loader2, AlertTriangle, MoreHorizontal, RefreshCw, CheckCircle, Clock, Ban, DollarSign, CalendarClock, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ShieldAlert, ShieldCheck, ShieldX, ClipboardList, Minus, Play } from "lucide-react";
+import { PlusCircle, Ship, Eye, Edit, Filter, Search, Loader2, AlertTriangle, MoreHorizontal, RefreshCw, CheckCircle, Clock, Ban, DollarSign, CalendarClock, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ShieldAlert, ShieldCheck, ShieldX, ClipboardList, Minus, Play, AlertOctagon, Trash2 } from "lucide-react";
 import type { Registration, Owner, ProofOfOwnershipDoc, User, Inspection } from "@/types";
 import { useAuth } from "@/hooks/useAuth";
 import { formatFirebaseTimestamp, cn } from '@/lib/utils';
@@ -15,9 +15,10 @@ import type { BadgeProps } from "@/components/ui/badge";
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
-import { collection, getDocs, query, where, Timestamp, DocumentReference, QueryConstraint, doc } from 'firebase/firestore';
+import { collection, getDocs, query, where, Timestamp, DocumentReference, QueryConstraint, doc, writeBatch, deleteDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useRouter, useSearchParams } from "next/navigation";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -27,6 +28,16 @@ import {
   DropdownMenuSeparator,
   DropdownMenuCheckboxItem,
 } from "@/components/ui/dropdown-menu";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Select,
   SelectContent,
@@ -94,6 +105,11 @@ export default function RegistrationsPage() {
   const [inspectionFilter, setInspectionFilter] = useState<"all" | "needed" | "passed" | "scheduled">("all");
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [itemsPerPage, setItemsPerPage] = useState<number>(50);
+  const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [isPurgingDrafts, setIsPurgingDrafts] = useState(false);
+  const [purgeDialogOpen, setPurgeDialogOpen] = useState(false);
+  const [purgeMode, setPurgeMode] = useState<"empty" | "all">("empty");
+  const [singleDeleteTarget, setSingleDeleteTarget] = useState<Registration | null>(null);
 
   // Inspection status tracking: maps registrationId -> latest inspection info
   const [inspectionMap, setInspectionMap] = useState<Map<string, RegistrationInspectionInfo>>(new Map());
@@ -101,7 +117,25 @@ export default function RegistrationsPage() {
   useEffect(() => {
       const statusesFromUrl = searchParams.get('status')?.split(',') || [];
       setStatusFilter(statusesFromUrl.filter(s => s)); // filter out empty strings
+
+      const inspectionParam = searchParams.get('inspection');
+      if (inspectionParam === 'needed' || inspectionParam === 'passed' || inspectionParam === 'scheduled') {
+        setInspectionFilter(inspectionParam);
+      } else {
+        setInspectionFilter('all');
+      }
   }, [searchParams]);
+
+  const handleInspectionFilterChange = (filter: "all" | "needed" | "passed" | "scheduled") => {
+    setInspectionFilter(filter);
+    const params = new URLSearchParams(searchParams.toString());
+    if (filter !== "all") {
+      params.set('inspection', filter);
+    } else {
+      params.delete('inspection');
+    }
+    router.push(`/registrations?${params.toString()}`);
+  };
 
   const loadRegistrations = useCallback(async () => {
     if (!currentUser) {
@@ -117,19 +151,8 @@ export default function RegistrationsPage() {
     setFetchError(null);
 
     try {
-      const queryConstraints: QueryConstraint[] = [];
-      const statusFilterParam = searchParams.get('status');
-
-      if (statusFilterParam) {
-        const statusArray = statusFilterParam.split(',');
-        if (statusArray.length > 0) {
-          queryConstraints.push(where("status", "in", statusArray));
-          console.log("RegistrationsPage (Client): Applying status filter:", statusArray);
-        }
-      }
-
       const registrationsColRef = collection(db, "registrations");
-      const q = query(registrationsColRef, ...queryConstraints);
+      const q = query(registrationsColRef);
       
       const registrationSnapshot = await getDocs(q);
       console.log(`RegistrationsPage (Client): Fetched ${registrationSnapshot.docs.length} documents from Firestore.`);
@@ -308,7 +331,7 @@ export default function RegistrationsPage() {
       setIsLoading(false);
       console.log("RegistrationsPage (Client): Finished fetching. isLoading set to false.");
     }
-  }, [currentUser, toast, searchParams]);
+  }, [currentUser, toast]);
 
   useEffect(() => {
     if (authLoading) {
@@ -510,9 +533,151 @@ export default function RegistrationsPage() {
     return "border-l-4 border-l-transparent transition-colors";
   };
 
+  const handleBatchExpirePastDue = async () => {
+    if (!currentUser || isUpdatingStatus) return;
+    setIsUpdatingStatus(true);
+    try {
+      const pastDue = registrations.filter(r => r.status === "Approved" && isCraftExpired(r));
+      if (pastDue.length === 0) {
+        toast({ title: "Up to date", description: "No past-due registrations found to sync." });
+        return;
+      }
+
+      const chunkSize = 400;
+      let updatedTotal = 0;
+
+      for (let i = 0; i < pastDue.length; i += chunkSize) {
+        const chunk = pastDue.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        chunk.forEach(reg => {
+          const ref = doc(db, "registrations", reg.registrationId);
+          batch.update(ref, {
+            status: "Expired",
+            lastUpdatedAt: Timestamp.now(),
+          });
+        });
+        await batch.commit();
+        updatedTotal += chunk.length;
+      }
+
+      toast({
+        title: "Database Sync Complete",
+        description: `Successfully updated ${updatedTotal} registrations to 'Expired' in Firestore.`,
+      });
+
+      await loadRegistrations();
+    } catch (error: any) {
+      console.error("Error batch expiring registrations:", error);
+      toast({
+        title: "Sync Failed",
+        description: error.message || "Failed to update past-due registrations.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsUpdatingStatus(false);
+    }
+  };
+
+  const emptyDrafts = useMemo(() => {
+    return registrations.filter(reg => {
+      if (reg.status !== 'Draft') return false;
+      const hasOwner = reg.owners && reg.owners.length > 0 && 
+        ((reg.owners[0]?.surname && reg.owners[0].surname.trim() !== "") || 
+         (reg.owners[0]?.companyName && reg.owners[0].companyName.trim() !== ""));
+      const hasCraft = (reg.craftMake && reg.craftMake.trim() !== "") || 
+                       (reg.craftModel && reg.craftModel.trim() !== "");
+      const hasRego = (reg.scaRegoNo && reg.scaRegoNo.trim() !== "") || 
+                      (reg.interimRegoNo && reg.interimRegoNo.trim() !== "");
+      return !hasOwner && !hasCraft && !hasRego;
+    });
+  }, [registrations]);
+
+  const allDrafts = useMemo(() => {
+    return registrations.filter(reg => reg.status === 'Draft');
+  }, [registrations]);
+
+  const handlePurgeDrafts = async (mode: "empty" | "all") => {
+    if (!currentUser || isPurgingDrafts) return;
+    setIsPurgingDrafts(true);
+    try {
+      const targets = mode === "empty" ? emptyDrafts : allDrafts;
+      if (targets.length === 0) {
+        toast({ title: "Nothing to purge", description: `No ${mode === "empty" ? "empty " : ""}drafts found to delete.` });
+        return;
+      }
+
+      const chunkSize = 400;
+      let deletedCount = 0;
+
+      for (let i = 0; i < targets.length; i += chunkSize) {
+        const chunk = targets.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        chunk.forEach(reg => {
+          const ref = doc(db, "registrations", reg.registrationId);
+          batch.delete(ref);
+        });
+        await batch.commit();
+        deletedCount += chunk.length;
+      }
+
+      toast({
+        title: "Drafts Purged Successfully",
+        description: `Permanently deleted ${deletedCount} draft registrations from the database.`,
+      });
+
+      setPurgeDialogOpen(false);
+      await loadRegistrations();
+    } catch (error: any) {
+      console.error("Error purging drafts:", error);
+      const isPermDenied = error?.code === "permission-denied" || error?.message?.includes("insufficient permissions");
+      toast({
+        title: isPermDenied ? "Permission Denied by Firestore Rules" : "Purge Failed",
+        description: isPermDenied 
+          ? "Firestore Security Rules currently forbid deleting registrations. An admin must add `allow delete` to the registrations rule in Firebase Console."
+          : (error.message || "Failed to purge drafts from the database."),
+        variant: "destructive",
+      });
+    } finally {
+      setIsPurgingDrafts(false);
+    }
+  };
+
+  const handleDeleteSingleRegistration = async (reg: Registration) => {
+    try {
+      await deleteDoc(doc(db, "registrations", reg.registrationId));
+      toast({
+        title: "Draft Deleted",
+        description: `Draft registration ${reg.scaRegoNo || reg.interimRegoNo || reg.registrationId} deleted.`,
+      });
+      setSingleDeleteTarget(null);
+      await loadRegistrations();
+    } catch (error: any) {
+      console.error("Error deleting registration:", error);
+      const isPermDenied = error?.code === "permission-denied" || error?.message?.includes("insufficient permissions");
+      toast({
+        title: isPermDenied ? "Permission Denied by Firestore Rules" : "Delete Failed",
+        description: isPermDenied 
+          ? "Firestore Security Rules forbid deleting registrations. Add `allow delete` in Firebase Console."
+          : (error.message || "Could not delete registration."),
+        variant: "destructive",
+      });
+    }
+  };
+
   const filteredRegistrations = useMemo(() => {
     return registrations.filter((reg) => {
       const insp = getInspectionIndicator(reg);
+      const isExpired = isCraftExpired(reg);
+
+      // Status filter
+      if (statusFilter.length > 0) {
+        const effectiveStatus = isExpired ? "Expired" : (reg.status || "Draft");
+        const matchesStatus = statusFilter.includes(effectiveStatus) ||
+          (statusFilter.includes("Approved") && reg.status === "Approved" && !isExpired);
+        if (!matchesStatus) {
+          return false;
+        }
+      }
 
       if (inspectionFilter === "needed" && !insp.needsAttention) {
         return false;
@@ -534,11 +699,12 @@ export default function RegistrationsPage() {
         (reg.craftModel && reg.craftModel.toLowerCase().includes(lowercasedFilter)) ||
         ownerName.toLowerCase().includes(lowercasedFilter) ||
         (reg.status && reg.status.toLowerCase().includes(lowercasedFilter)) ||
+        (isExpired && "expired".includes(lowercasedFilter)) ||
         insp.label.toLowerCase().includes(lowercasedFilter) ||
         (reg.safetyCertNumber && reg.safetyCertNumber.toLowerCase().includes(lowercasedFilter))
       );
     });
-  }, [searchTerm, registrations, inspectionFilter, getInspectionIndicator]);
+  }, [searchTerm, registrations, statusFilter, inspectionFilter, getInspectionIndicator, isCraftExpired]);
 
   const retryLoadRegistrations = () => {
     if (currentUser && !authLoading) {
@@ -564,25 +730,43 @@ export default function RegistrationsPage() {
 
 
   const stats = useMemo(() => {
-    let approved = 0;
+    let activeApproved = 0;
+    let expired = 0;
     let pending = 0;
     let expiringSoon = 0;
     let suspendedOrRevoked = 0;
     let needsInspection = 0;
+    let pastDueToSync = 0;
 
     const futureDate = new Date();
     futureDate.setMonth(futureDate.getMonth() + 3);
     futureDate.setHours(23, 59, 59, 999);
 
     registrations.forEach(reg => {
-      const expired = isCraftExpired(reg);
-      if (reg.status === 'Approved' && !expired) approved++;
-      if (reg.status === 'PendingReview' || reg.status === 'Submitted' || reg.status === 'RequiresInfo') pending++;
-      if (reg.status === 'Suspended' || reg.status === 'Revoked' || expired) suspendedOrRevoked++;
-      
-      if (reg.status === 'Approved' && reg.expiryDate) {
+      const craftExpired = isCraftExpired(reg);
+
+      if (reg.status === 'Approved' && craftExpired) {
+        pastDueToSync++;
+      }
+
+      if (craftExpired) {
+        expired++;
+      } else if (reg.status === 'Approved') {
+        activeApproved++;
+      }
+
+      if (reg.status === 'PendingReview' || reg.status === 'Submitted' || reg.status === 'RequiresInfo') {
+        pending++;
+      }
+
+      if (reg.status === 'Suspended' || reg.status === 'Revoked') {
+        suspendedOrRevoked++;
+      }
+
+      if (reg.status === 'Approved' && !craftExpired && reg.expiryDate) {
          const expDate = reg.expiryDate instanceof Date ? reg.expiryDate : new Date(reg.expiryDate as any);
-         if (isValid(expDate) && expDate <= futureDate && !expired) {
+         const now = new Date();
+         if (isValid(expDate) && expDate >= now && expDate <= futureDate) {
             expiringSoon++;
          }
       }
@@ -593,8 +777,8 @@ export default function RegistrationsPage() {
       }
     });
 
-    return { approved, pending, expiringSoon, suspendedOrRevoked, needsInspection };
-  }, [registrations, getInspectionIndicator, isCraftExpired]);
+    return { activeApproved, expired, pending, expiringSoon, suspendedOrRevoked, needsInspection, pastDueToSync };
+  }, [registrations, isCraftExpired, getInspectionIndicator]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -654,26 +838,90 @@ export default function RegistrationsPage() {
   return (
     <div className="space-y-6">
       {/* High-Impact Stats */}
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 mb-2">
-        <Card className="relative overflow-hidden bg-gradient-to-br from-green-500/10 to-green-500/5 hover:shadow-md transition-all duration-300 border-green-500/20 group">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 mb-2">
+        <Card 
+          className={cn(
+            "relative overflow-hidden transition-all duration-300 group cursor-pointer",
+            statusFilter.includes("Approved")
+              ? "bg-green-500/20 border-green-500/40 ring-2 ring-green-500/30 shadow-md"
+              : "bg-gradient-to-br from-green-500/10 to-green-500/5 hover:shadow-md border-green-500/20"
+          )}
+          onClick={() => handleStatusFilterChange("Approved", !statusFilter.includes("Approved"))}
+          title="Click to filter active approved craft"
+        >
           <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
             <CheckCircle className="w-16 h-16 text-green-500" />
           </div>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-semibold text-green-700 dark:text-green-400">Total Approved</CardTitle>
+            <CardTitle className="text-sm font-semibold text-green-700 dark:text-green-400 flex items-center justify-between">
+              <span>Active Approved</span>
+              {statusFilter.includes("Approved") && (
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-green-400 text-green-700">Filtered</Badge>
+              )}
+            </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-green-600 dark:text-green-500">{stats.approved}</div>
-            <p className="text-xs font-medium text-green-600/70 mt-1">Current valid registrations</p>
+            <div className="text-3xl font-bold text-green-600 dark:text-green-500">{stats.activeApproved}</div>
+            <p className="text-xs font-medium text-green-600/70 mt-1">Valid & current cycle</p>
           </CardContent>
         </Card>
 
-        <Card className="relative overflow-hidden bg-gradient-to-br from-blue-500/10 to-blue-500/5 hover:shadow-md transition-all duration-300 border-blue-500/20 group">
+        <Card 
+          className={cn(
+            "relative overflow-hidden transition-all duration-300 group cursor-pointer",
+            statusFilter.includes("Expired")
+              ? "bg-rose-500/20 border-rose-500/40 ring-2 ring-rose-500/30 shadow-md"
+              : "bg-gradient-to-br from-rose-500/10 to-rose-500/5 hover:shadow-md border-rose-500/20"
+          )}
+          onClick={() => handleStatusFilterChange("Expired", !statusFilter.includes("Expired"))}
+          title="Click to filter expired craft requiring renewal"
+        >
+          <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
+            <AlertOctagon className="w-16 h-16 text-rose-500" />
+          </div>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-semibold text-rose-700 dark:text-rose-400 flex items-center justify-between">
+              <span>Expired / Renewal Due</span>
+              {statusFilter.includes("Expired") && (
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-rose-400 text-rose-700">Filtered</Badge>
+              )}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-bold text-rose-600 dark:text-rose-500">{stats.expired}</div>
+            <p className="text-xs font-medium text-rose-600/70 mt-1">Renewal & payment required</p>
+          </CardContent>
+        </Card>
+
+        <Card 
+          className={cn(
+            "relative overflow-hidden transition-all duration-300 group cursor-pointer",
+            statusFilter.includes("Submitted") || statusFilter.includes("PendingReview") || statusFilter.includes("RequiresInfo")
+              ? "bg-blue-500/20 border-blue-500/40 ring-2 ring-blue-500/30 shadow-md"
+              : "bg-gradient-to-br from-blue-500/10 to-blue-500/5 hover:shadow-md border-blue-500/20"
+          )}
+          onClick={() => {
+            const isSelected = statusFilter.includes("Submitted");
+            const params = new URLSearchParams(searchParams.toString());
+            if (isSelected) {
+              params.delete('status');
+            } else {
+              params.set('status', 'Submitted,PendingReview,RequiresInfo');
+            }
+            router.push(`/registrations?${params.toString()}`);
+          }}
+          title="Click to filter pending applications"
+        >
           <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
             <Clock className="w-16 h-16 text-blue-500" />
           </div>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-semibold text-blue-700 dark:text-blue-400">Pending Review</CardTitle>
+            <CardTitle className="text-sm font-semibold text-blue-700 dark:text-blue-400 flex items-center justify-between">
+              <span>Pending Review</span>
+              {(statusFilter.includes("Submitted") || statusFilter.includes("PendingReview")) && (
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-blue-400 text-blue-700">Filtered</Badge>
+              )}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold text-blue-600 dark:text-blue-500">{stats.pending}</div>
@@ -692,23 +940,109 @@ export default function RegistrationsPage() {
             <div className="text-3xl font-bold text-amber-600 dark:text-amber-500">
                {stats.expiringSoon}
             </div>
-            <p className="text-xs font-medium text-amber-600/70 mt-1">Expiring within 3 months (or overdue)</p>
+            <p className="text-xs font-medium text-amber-600/70 mt-1">Expiring within 3 months</p>
           </CardContent>
         </Card>
 
-        <Card className="relative overflow-hidden bg-gradient-to-br from-orange-500/10 to-orange-500/5 hover:shadow-md transition-all duration-300 border-orange-500/20 group">
+        <Card 
+          className={cn(
+            "relative overflow-hidden transition-all duration-300 group cursor-pointer",
+            inspectionFilter === "needed"
+              ? "bg-purple-500/20 border-purple-500/40 ring-2 ring-purple-500/30 shadow-md"
+              : "bg-gradient-to-br from-purple-500/10 to-purple-500/5 hover:shadow-md border-purple-500/20"
+          )}
+          onClick={() => handleInspectionFilterChange(inspectionFilter === "needed" ? "all" : "needed")}
+          title="Click to filter craft needing inspection"
+        >
           <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
-            <Ban className="w-16 h-16 text-orange-500" />
+            <ShieldAlert className="w-16 h-16 text-purple-500" />
           </div>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-semibold text-orange-700 dark:text-orange-400">Action Required</CardTitle>
+            <CardTitle className="text-sm font-semibold text-purple-700 dark:text-purple-400 flex items-center justify-between">
+              <span>Needs Inspection</span>
+              {inspectionFilter === "needed" && (
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-purple-400 text-purple-700">Filtered</Badge>
+              )}
+            </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-orange-600 dark:text-orange-500">{stats.suspendedOrRevoked}</div>
-            <p className="text-xs font-medium text-orange-600/70 mt-1">Suspended or Revoked</p>
+            <div className="text-3xl font-bold text-purple-600 dark:text-purple-500">{stats.needsInspection}</div>
+            <p className="text-xs font-medium text-purple-600/70 mt-1">Craft requiring safety inspection</p>
           </CardContent>
         </Card>
       </div>
+
+      {/* Database Status Sync Banner */}
+      {stats.pastDueToSync > 0 && (isAdmin || isRegistrar || isSupervisor) && (
+        <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 w-full">
+            <div>
+              <AlertTitle className="font-semibold text-sm">
+                Database Status Sync: {stats.pastDueToSync} approved craft have reached their expiration date
+              </AlertTitle>
+              <AlertDescription className="text-xs text-amber-800/90 dark:text-amber-300/90 mt-0.5">
+                These craft require re-registration and payment for the new cycle. Click to update their database status to 'Expired'.
+              </AlertDescription>
+            </div>
+            <Button 
+              size="sm" 
+              className="bg-amber-600 hover:bg-amber-700 text-white shadow-xs shrink-0 font-semibold"
+              onClick={handleBatchExpirePastDue}
+              disabled={isUpdatingStatus}
+            >
+              {isUpdatingStatus ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
+              {isUpdatingStatus ? "Updating..." : `Sync ${stats.pastDueToSync} to 'Expired'`}
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      {/* Draft Clean-up Banner */}
+      {(emptyDrafts.length > 0 || statusFilter.includes("Draft")) && allDrafts.length > 0 && (isAdmin || isRegistrar || isSupervisor) && (
+        <Alert className="border-red-500/40 bg-red-500/10 text-red-900 dark:text-red-200">
+          <Trash2 className="h-5 w-5 text-red-600 dark:text-red-400" />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 w-full">
+            <div>
+              <AlertTitle className="font-semibold text-sm">
+                Database Clean-up: Found {emptyDrafts.length} empty test draft stubs ({allDrafts.length} total drafts)
+              </AlertTitle>
+              <AlertDescription className="text-xs text-red-800/90 dark:text-red-300/90 mt-0.5">
+                These are blank placeholder records with no owner or craft details. You can safely purge them before go-live so they do not inflate database counts.
+              </AlertDescription>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {emptyDrafts.length > 0 && (
+                <Button 
+                  size="sm" 
+                  variant="destructive"
+                  className="bg-red-600 hover:bg-red-700 text-white shadow-xs font-semibold"
+                  onClick={() => {
+                    setPurgeMode("empty");
+                    setPurgeDialogOpen(true);
+                  }}
+                  disabled={isPurgingDrafts}
+                >
+                  {isPurgingDrafts && purgeMode === "empty" ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Trash2 className="h-4 w-4 mr-2" />}
+                  Purge {emptyDrafts.length} Empty Drafts
+                </Button>
+              )}
+              <Button 
+                size="sm" 
+                variant="outline"
+                className="border-red-400 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 font-semibold"
+                onClick={() => {
+                  setPurgeMode("all");
+                  setPurgeDialogOpen(true);
+                }}
+                disabled={isPurgingDrafts}
+              >
+                Purge All {allDrafts.length} Drafts
+              </Button>
+            </div>
+          </div>
+        </Alert>
+      )}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <Ship className="h-8 w-8 text-primary" />
@@ -735,7 +1069,7 @@ export default function RegistrationsPage() {
                 ? "bg-amber-600 hover:bg-amber-700 text-white border-amber-600 shadow-xs"
                 : "border-amber-300/80 text-amber-800 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-50 dark:hover:bg-amber-950/40"
             )}
-            onClick={() => setInspectionFilter(prev => prev === "needed" ? "all" : "needed")}
+            onClick={() => handleInspectionFilterChange(inspectionFilter === "needed" ? "all" : "needed")}
             title="Filter craft that require an inspection"
           >
             <ShieldAlert className="h-4 w-4 text-amber-500" />
@@ -787,25 +1121,25 @@ export default function RegistrationsPage() {
               <DropdownMenuLabel>Filter by Inspection</DropdownMenuLabel>
               <DropdownMenuCheckboxItem
                 checked={inspectionFilter === "all"}
-                onCheckedChange={() => setInspectionFilter("all")}
+                onCheckedChange={() => handleInspectionFilterChange("all")}
               >
                 All Inspections
               </DropdownMenuCheckboxItem>
               <DropdownMenuCheckboxItem
                 checked={inspectionFilter === "needed"}
-                onCheckedChange={(checked) => setInspectionFilter(checked ? "needed" : "all")}
+                onCheckedChange={(checked) => handleInspectionFilterChange(checked ? "needed" : "all")}
               >
                 Needs Inspection ({stats.needsInspection})
               </DropdownMenuCheckboxItem>
               <DropdownMenuCheckboxItem
                 checked={inspectionFilter === "passed"}
-                onCheckedChange={(checked) => setInspectionFilter(checked ? "passed" : "all")}
+                onCheckedChange={(checked) => handleInspectionFilterChange(checked ? "passed" : "all")}
               >
                 Passed / Certified
               </DropdownMenuCheckboxItem>
               <DropdownMenuCheckboxItem
                 checked={inspectionFilter === "scheduled"}
-                onCheckedChange={(checked) => setInspectionFilter(checked ? "scheduled" : "all")}
+                onCheckedChange={(checked) => handleInspectionFilterChange(checked ? "scheduled" : "all")}
               >
                 Scheduled / In Progress
               </DropdownMenuCheckboxItem>
@@ -944,7 +1278,13 @@ export default function RegistrationsPage() {
                     <TableCell>{reg.craftMake} {reg.craftModel}</TableCell>
                     <TableCell>{getPrimaryOwnerName(reg.owners)}</TableCell>
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(reg.status)}>{reg.status || "N/A"}</Badge>
+                      {isExpired ? (
+                        <Badge variant="destructive" className="bg-red-600/90 text-white hover:bg-red-700">
+                          Expired
+                        </Badge>
+                      ) : (
+                        <Badge variant={getStatusBadgeVariant(reg.status)}>{reg.status || "N/A"}</Badge>
+                      )}
                     </TableCell>
                     <TableCell>
                       <TooltipProvider>
@@ -1049,6 +1389,18 @@ export default function RegistrationsPage() {
                                 >
                                   <RefreshCw className="mr-2 h-4 w-4" /> Renew Registration
                                 </Link>
+                              </DropdownMenuItem>
+                            </>
+                          )}
+
+                          {reg.status === "Draft" && (isAdmin || isRegistrar || isSupervisor) && (
+                            <>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem 
+                                onClick={() => setSingleDeleteTarget(reg)}
+                                className="cursor-pointer text-destructive focus:text-destructive flex items-center"
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" /> Delete Draft
                               </DropdownMenuItem>
                             </>
                           )}
@@ -1182,6 +1534,81 @@ export default function RegistrationsPage() {
           </CardFooter>
         )}
       </Card>
+
+      {/* Bulk Purge Confirmation Dialog */}
+      <AlertDialog open={purgeDialogOpen} onOpenChange={setPurgeDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-destructive flex items-center gap-2">
+              <Trash2 className="h-5 w-5" />
+              Confirm Database Purge
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="text-sm text-muted-foreground space-y-2">
+                <span className="block">
+                  You are about to permanently delete{" "}
+                  <strong>
+                    {purgeMode === "empty" ? emptyDrafts.length : allDrafts.length}{" "}
+                    {purgeMode === "empty" ? "empty draft" : "draft"} registrations
+                  </strong>{" "}
+                  from Firestore.
+                </span>
+                <span className="block text-xs">
+                  This action cannot be undone. All selected draft records will be permanently removed, restoring clean registration metrics.
+                </span>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isPurgingDrafts}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground font-semibold"
+              onClick={(e) => {
+                e.preventDefault();
+                handlePurgeDrafts(purgeMode);
+              }}
+              disabled={isPurgingDrafts}
+            >
+              {isPurgingDrafts ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  Purging {purgeMode === "empty" ? emptyDrafts.length : allDrafts.length} Drafts...
+                </>
+              ) : (
+                `Permanently Delete ${purgeMode === "empty" ? emptyDrafts.length : allDrafts.length} Drafts`
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Single Draft Delete Confirmation Dialog */}
+      <AlertDialog open={!!singleDeleteTarget} onOpenChange={(open) => !open && setSingleDeleteTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-destructive flex items-center gap-2">
+              <Trash2 className="h-5 w-5" />
+              Delete Draft Registration
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to delete draft{" "}
+              <strong>
+                {singleDeleteTarget?.scaRegoNo || singleDeleteTarget?.interimRegoNo || singleDeleteTarget?.registrationId}
+              </strong>
+              ? This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground font-semibold"
+              onClick={() => singleDeleteTarget && handleDeleteSingleRegistration(singleDeleteTarget)}
+            >
+              Delete Draft
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
