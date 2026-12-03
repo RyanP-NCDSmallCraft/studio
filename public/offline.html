@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#3F51B5" />
+  <title>Offline - RegoCraft</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #F0F2F5;
+      --card: #FFFFFF;
+      --fg: #2E323A;
+      --muted: #676F7E;
+      --primary: #3F51B5;
+      --primary-hover: #35449A;
+      --border: #C5CBD5;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #17191C;
+        --card: #1C1E22;
+        --fg: #F2F2F2;
+        --muted: #999999;
+        --primary: #5C6BC0;
+        --primary-hover: #4B5BA8;
+        --border: #3A3F47;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    .card {
+      width: 100%;
+      max-width: 26rem;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 2rem;
+      text-align: center;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1);
+    }
+    .logo {
+      width: 72px;
+      height: 72px;
+      margin: 0 auto 1rem;
+      display: block;
+      border-radius: 50%;
+    }
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      margin-bottom: 0.5rem;
+    }
+    p {
+      font-size: 0.9375rem;
+      line-height: 1.5;
+      color: var(--muted);
+      margin-bottom: 1.5rem;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.625rem 1.25rem;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: #FFFFFF;
+      background: var(--primary);
+      border: none;
+      border-radius: 0.5rem;
+      cursor: pointer;
+    }
+    button:hover {
+      background: var(--primary-hover);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <img class="logo" src="/icons/icon-192x192.png" alt="NCD Small Craft Registration Board Logo" width="72" height="72" />
+    <h1>You are offline</h1>
+    <p>
+      RegoCraft could not reach the network to load this page. Check your connection and try again.
+    </p>
+    <button type="button" onclick="window.location.reload()">Try again</button>
+  </main>
+</body>
+</html>

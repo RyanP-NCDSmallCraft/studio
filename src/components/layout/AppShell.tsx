@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { SidebarProvider, Sidebar, SidebarHeader, SidebarContent, SidebarFooter, SidebarTrigger, SidebarInset } from '@/components/ui/sidebar';
 import { SidebarNav } from './SidebarNav';
 import { UserNav } from './UserNav';
+import { InstallAppButton } from '@/components/pwa/InstallAppButton';
 import { Button } from '@/components/ui/button';
 import { LogOut } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
@@ -63,7 +64,10 @@ export function AppShell({ children }: { children: ReactNode }) {
              <SidebarTrigger className="md:hidden" />
              {/* Placeholder for breadcrumbs or page title */}
           </div>
-          <UserNav />
+          <div className="flex items-center gap-3">
+            <InstallAppButton variant="outline" size="sm" />
+            <UserNav />
+          </div>
         </header>
         <main className="flex-1 p-4 sm:p-6">
           {children}

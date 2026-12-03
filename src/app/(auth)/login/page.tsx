@@ -1,6 +1,7 @@
 
 import { LoginForm } from "@/components/auth/LoginForm";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { InstallAppButton } from "@/components/pwa/InstallAppButton";
 import Image from "next/image";
 
 export default function LoginPage() {
@@ -28,6 +29,9 @@ export default function LoginPage() {
               admin@ncdsmallcraft.com
             </a>
           </p>
+          <div className="mt-4 flex justify-center">
+            <InstallAppButton variant="outline" size="sm" className="w-full" />
+          </div>
         </CardContent>
       </Card>
       <footer className="mt-8 text-center text-sm text-primary-foreground/70">
